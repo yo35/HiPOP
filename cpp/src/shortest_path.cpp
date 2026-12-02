@@ -1323,49 +1323,95 @@ namespace hipop
             destinationsTwin.emplace_back(StrCat(destination, IntermodalNodeSuffix::TRIPLE));
         }
 
-        // Launch dijkstra algo for each OD in parallel
+        static const setstring emptyAccessibleLinkLabels;
         omp_set_num_threads(threadNumber);
 
-        std::size_t nbOD = origins.size();
-        std::vector<std::vector<PathCost>> res(nbOD);
-
-        std::vector<int> uniqueIndices;
-        std::unordered_map<int, int> duplicateIndices;
-        std::unordered_map<int, int> nbPaths;
-        std::vector<std::string> costMetrics(nbOD, costMetric);
-        tie(uniqueIndices, duplicateIndices, nbPaths) = find_duplicates(origins, destinations, labelToCostFamily, costMetrics, kPaths);
+        std::vector<std::vector<PathCost>> res(origins.size());
+        std::vector<ODGroup> odGroups = deduplicateOriginDestinationPairs(
+            origins,
+            destinations,
+            [&labelToCostFamily](std::size_t i) -> const std::unordered_map<std::string, std::string> & {
+                return labelToCostFamily[i];
+            },
+            [&costMetric](std::size_t) -> const std::string & {
+                return costMetric;
+            },
+            [&accessibleLinkLabels](std::size_t i) -> const setstring & {
+                return accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[i];
+            }
+        );
 
         // FIXME MSVC is still stuck to OpenMP 2.0, which requires **signed** loop variables for parallel for.
-        std::int64_t nbUniqueIndices = uniqueIndices.size();
+        std::int64_t nbODGroups = odGroups.size();
 
         #pragma omp parallel for shared(res, accessibleLinkLabels, labelToCostFamily, originsTwin, destinationsTwin, kPaths, doubledG1, doubledG2)
-        for (std::int64_t i = 0; i < nbUniqueIndices; i++)
-        {
-            int idx = uniqueIndices[i];
-            std::vector<PathCost> resPath1;
-            std::vector<PathCost> resPath2;
+        for (std::int64_t i = 0; i < nbODGroups; i++) {
 
-            if (accessibleLinkLabels.empty())
-            {
-                // Look for shortest paths on G1
-                resPath1 = KShortestPath(doubledG1, originsTwin[idx], destinationsTwin[idx], costMetric, {}, labelToCostFamily[idx], maxDiffCost, maxDistInCommon, costMultiplier, maxRetry, nbPaths[idx], true);
-                // Look for shortest paths on G2
-                resPath2 = KShortestPath(doubledG2, originsTwin[idx], destinationsTwin[idx], costMetric, {}, labelToCostFamily[idx], maxDiffCost, maxDistInCommon, costMultiplier, maxRetry, nbPaths[idx], true);
+            const ODGroup &odGroup = odGroups[i];
+            std::size_t sample = odGroup.sampleIndex();
+
+            // The k-path parameter is not considered during O/D deduplication, thus members of the current O/D group
+            // may have different k-path values.
+            // -> `KShortestPath(..)` is called with maximum k-path value encountered in the current group,
+            // and the resulting vector of paths is then truncated to honor the k-path parameter
+            // of each member of the group.
+            int maxKPathForGroup = 0;
+            for (std::size_t idx : odGroup.allIndices()) {
+                maxKPathForGroup = std::max(maxKPathForGroup, kPaths[idx]);
             }
-            else
-            {
-                resPath1 = KShortestPath(doubledG1, originsTwin[idx], destinationsTwin[idx], costMetric, accessibleLinkLabels[idx], labelToCostFamily[idx], maxDiffCost, maxDistInCommon, costMultiplier, maxRetry, nbPaths[idx], true);
-                resPath2 = KShortestPath(doubledG2, originsTwin[idx], destinationsTwin[idx], costMetric, accessibleLinkLabels[idx], labelToCostFamily[idx], maxDiffCost, maxDistInCommon, costMultiplier, maxRetry, nbPaths[idx], true);
-            }
+
+            // Look for shortest paths on G1
+            std::vector<PathCost> resPath1 = KShortestPath(
+                doubledG1,
+                originsTwin[sample],
+                destinationsTwin[sample],
+                costMetric,
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample],
+                labelToCostFamily[sample],
+                maxDiffCost,
+                maxDistInCommon,
+                costMultiplier,
+                maxRetry,
+                maxKPathForGroup,
+                true
+            );
+
+            // Look for shortest paths on G2
+            std::vector<PathCost> resPath2 = KShortestPath(
+                doubledG2,
+                originsTwin[sample],
+                destinationsTwin[sample],
+                costMetric,
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample],
+                labelToCostFamily[sample],
+                maxDiffCost,
+                maxDistInCommon,
+                costMultiplier,
+                maxRetry,
+                maxKPathForGroup,
+                true
+            );
 
             // Merge the shortest paths from G1 and G2 + transfer them as path instances of the original graph.
             std::vector<PathCost> resPathAll;
             resPathAll.reserve(resPath1.size() + resPath2.size());
-            for (const PathCost &path : resPath1) {
-                resPathAll.emplace_back(decodeIntermodalPath(G, path.first), path.second);
-            }
-            for (const PathCost &path : resPath2) {
-                OrientedGraphPath decodedPath = decodeIntermodalPath(G, path.first);
+            auto candidate1 = resPath1.begin();
+            auto candidate2 = resPath2.begin();
+            while (candidate1 != resPath1.end() || candidate2 != resPath2.end()) {
+
+                // Select the best candidate among the two lists of paths (just comparing the current heads
+                // of the two lists, so that the selection order within each list is preserved).
+                bool candidate1IsBetter = candidate2 == resPath2.end() || candidate1->second < candidate2->second;
+                OrientedGraphPath decodedPath = decodeIntermodalPath(G, candidate1IsBetter ? candidate1->first : candidate2->first);
+                double decodedPathCost = candidate1IsBetter ? candidate1->second : candidate2->second;
+
+                // Go to the next candidate in the list of paths from which the best candidate has been picked.
+                if (candidate1IsBetter) {
+                    ++candidate1;
+                }
+                else {
+                    ++candidate2;
+                }
 
                 // Warning: there might be duplicated paths (1 found from G1, the other from G2),
                 bool isNonDuplicated = std::all_of(resPathAll.begin(), resPathAll.begin() + resPath1.size(),
@@ -1374,48 +1420,20 @@ namespace hipop
                     }
                 );
                 if (isNonDuplicated) {
-                    resPathAll.emplace_back(std::move(decodedPath), path.second);
+                    resPathAll.emplace_back(std::move(decodedPath), decodedPathCost);
                 }
             }
 
-            // Keep the k best paths found
-            std::sort(resPathAll.begin(), resPathAll.end(), [](const PathCost &a, const PathCost &b) {
-                return a.second < b.second;
-            });
-            std::size_t currentNbPaths = nbPaths[idx];
-            if (resPathAll.size() >= currentNbPaths)
-            {
-                std::vector<PathCost> resPath(resPathAll.begin(), resPathAll.begin() + currentNbPaths);
-                res[idx] = resPath;
-            }
-            else
-            {
-                res[idx] = resPathAll;
+            // Copy the current result to all identical O/D pairs, keeping the proper number of paths for each
+            // (i.e. we ensure that the number of paths returned for each O/D pair is <= the k-path parameter
+            // of that pair).
+            for (std::size_t idx : odGroup.allIndices()) {
+                std::size_t nbPaths = std::min(resPathAll.size(), static_cast<std::size_t>(kPaths[idx]));
+                res[idx].assign(resPathAll.begin(), resPathAll.begin() + nbPaths);
             }
         }
 
-      // Set shortest paths of duplicates
-      for (const auto& elem : duplicateIndices)
-      {
-          res[elem.first] = res[elem.second];
-      }
-
-      // Keep only the proper number of paths for each OD
-      for (std::size_t i = 0; i < nbOD; ++i)
-      {
-          std::size_t k = kPaths[i];
-          std::vector<PathCost> res_paths = res[i];
-          if (res_paths.size() > k)
-          {
-              std::sort(res_paths.begin(), res_paths.end(), [](const PathCost &a, const PathCost &b) {
-                return a.second < b.second;
-              });
-              std::vector<PathCost> res_k_best_paths(res_paths.begin(), res_paths.begin() + k);
-              res[i] = res_k_best_paths;
-          }
-      }
-
-      return res;
+        return res;
     }
 
 } // namespace hipop
