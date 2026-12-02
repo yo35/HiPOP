@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <queue>
 #include <set>
@@ -104,6 +105,98 @@ namespace { // Anonymous namespace
         throw std::invalid_argument(
             hipop::StrCat("[removeIntermodalLinkSuffix] No intermodal suffix found in link ID [", linkId, "].")
         );
+    }
+
+
+    /**
+     * Auxiliary class returned by the `deduplicateOriginDestinationPairs(..)` function.
+     *
+     * Each ODGroup contains the indices of the origin-destination pairs that are identical (i.e. same origin ID,
+     * same destination ID, and same parameters).
+     *
+     * By construction, an ODGroup is never empty (always at least one element).
+     */
+    class ODGroup {
+
+        std::vector<std::size_t> elementIndices_;
+
+    public:
+
+        explicit ODGroup(std::size_t firstElementIdx) {
+            elementIndices_.reserve(1);
+            addElement(firstElementIdx);
+        }
+
+        void addElement(std::size_t elementIdx) {
+            elementIndices_.emplace_back(elementIdx);
+        }
+
+        [[nodiscard]] std::size_t sampleElementIndex() const {
+            return elementIndices_[0]; // No matter which one is returned...
+        }
+
+        [[nodiscard]] const std::vector<std::size_t> &elementIndices() const {
+            return elementIndices_;
+        }
+    };
+
+
+    /**
+     * Find the duplicated origin-destination pairs with identical parameters among the given inputs,
+     * and group them together.
+     */
+    std::vector<ODGroup> deduplicateOriginDestinationPairs(
+        const std::vector<std::string> &origins,
+        const std::vector<std::string> &destinations,
+        const std::function<std::unordered_map<std::string, std::string>(std::size_t)> &labelToCostFamilyProvider,
+        const std::function<std::string(std::size_t)> &costMetricProvider,
+        const std::function<setstring(std::size_t)> &accessibleLinkLabelsProvider
+    ) {
+
+        using ODGroupSignature = std::tuple<
+            std::string,                        // Origin
+            std::string,                        // Destination
+            std::map<std::string, std::string>, // Label to cost family
+            std::string,                        // Cost metric
+            std::set<std::string>               // Accessible link labels
+        >;
+
+        std::size_t nPairs = origins.size();
+        if (nPairs != destinations.size()) {
+            throw std::invalid_argument(hipop::StrCat(
+                "[deduplicateOriginDestinationPairs] Mismatched origins/destinations sizes: #origins=",
+                std::to_string(nPairs),
+                " #destinations=",
+                std::to_string(destinations.size())
+            ));
+        }
+
+        std::map<ODGroupSignature, std::size_t> signatureToGroupIdx;
+        std::vector<ODGroup> result;
+        result.reserve(nPairs); // Corresponds to the worst case where all origin-destination pairs are distinct.
+
+        for (std::size_t i = 0; i < nPairs; ++i) {
+
+            std::unordered_map<std::string, std::string> labelToCostFamily = labelToCostFamilyProvider(i);
+            setstring accessibleLinkLabels = accessibleLinkLabelsProvider(i);
+            ODGroupSignature signature(
+                origins[i],
+                destinations[i],
+                std::map<std::string, std::string>(labelToCostFamily.begin(), labelToCostFamily.end()),
+                costMetricProvider(i),
+                std::set<std::string>(accessibleLinkLabels.begin(), accessibleLinkLabels.end())
+            );
+
+            auto [it, newSignatureEncountered] = signatureToGroupIdx.try_emplace(std::move(signature), result.size());
+            if (newSignatureEncountered) {
+                result.emplace_back(i); // Create a new ODGroup with the current index `i` as its first element.
+            }
+            else {
+                result[it->second].addElement(i);
+            }
+        }
+
+        return result;
     }
 
 
@@ -336,38 +429,41 @@ namespace hipop
         int threadNumber,
         const std::vector<setstring> &accessibleLinkLabels)
     {
+        static const setstring emptyAccessibleLinkLabels;
         omp_set_num_threads(threadNumber);
 
-        int nbPath = origins.size();
-        std::vector<int> emptyV;
-        std::vector<int> uniqueIndices;
-        std::vector<std::string> costMetrics(nbPath, costMetric);
-        std::unordered_map<int, int> duplicateIndices;
-        std::unordered_map<int, int> nbPathsPerOD;
-        tie(uniqueIndices, duplicateIndices, nbPathsPerOD) = find_duplicates(origins, destinations, labelToCostFamily, costMetrics, emptyV);
-
-        std::vector<std::optional<PathCost>> res(nbPath);
+        std::vector<std::optional<PathCost>> res(origins.size());
+        std::vector<ODGroup> odGroups = deduplicateOriginDestinationPairs(
+            origins,
+            destinations,
+            [&labelToCostFamily](std::size_t i) { return labelToCostFamily[i]; },
+            [&costMetric](std::size_t) { return costMetric; },
+            [&accessibleLinkLabels](std::size_t i) {
+                return accessibleLinkLabels.empty() ? setstring{} : accessibleLinkLabels[i];
+            }
+        );
 
         // FIXME MSVC is still stuck to OpenMP 2.0, which requires **signed** loop variables for parallel for.
-        std::int64_t nbUniqueIndices = uniqueIndices.size();
+        std::int64_t nbODGroups = odGroups.size();
 
         #pragma omp parallel for shared(res, accessibleLinkLabels, labelToCostFamily) schedule(dynamic)
-        for (std::int64_t i = 0; i < nbUniqueIndices; i++)
-        {
-            int uniqueIdx = uniqueIndices[i];
-            if (accessibleLinkLabels.empty())
-            {
-                res[uniqueIdx] = dijkstra(G, origins[uniqueIdx], destinations[uniqueIdx], costMetric, labelToCostFamily[uniqueIdx], {});
-            }
-            else
-            {
-                res[uniqueIdx] = dijkstra(G, origins[uniqueIdx], destinations[uniqueIdx], costMetric, labelToCostFamily[uniqueIdx], accessibleLinkLabels[uniqueIdx]);
-            }
-        }
+        for (std::int64_t i = 0; i < nbODGroups; i++) {
 
-        for (const auto& elem : duplicateIndices)
-        {
-            res[elem.first] = res[elem.second];
+            const ODGroup &odGroup = odGroups[i];
+            std::size_t sample = odGroup.sampleElementIndex();
+
+            std::optional<PathCost> currentResult = dijkstra(
+                G,
+                origins[sample],
+                destinations[sample],
+                costMetric,
+                labelToCostFamily[sample],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
+            );
+
+            for (std::size_t element : odGroup.elementIndices()) {
+                res[element] = currentResult;
+            }
         }
 
         return res;
