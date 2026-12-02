@@ -144,13 +144,16 @@ namespace { // Anonymous namespace
     /**
      * Find the duplicated origin-destination pairs with identical parameters among the given inputs,
      * and group them together.
+     *
+     * @warning The providers return references: if a lambda is used, its return type must be explicit
+     *          (`-> const T &`), otherwise it returns a temporary copy, resulting in a dangling reference.
      */
     std::vector<ODGroup> deduplicateOriginDestinationPairs(
         const std::vector<std::string> &origins,
         const std::vector<std::string> &destinations,
-        const std::function<std::unordered_map<std::string, std::string>(std::size_t)> &labelToCostFamilyProvider,
-        const std::function<std::string(std::size_t)> &costMetricProvider,
-        const std::function<setstring(std::size_t)> &accessibleLinkLabelsProvider
+        const std::function<const std::unordered_map<std::string, std::string> &(std::size_t)> &labelToCostFamilyProvider,
+        const std::function<const std::string &(std::size_t)> &costMetricProvider,
+        const std::function<const setstring &(std::size_t)> &accessibleLinkLabelsProvider
     ) {
 
         using ODGroupSignature = std::tuple<
@@ -177,8 +180,8 @@ namespace { // Anonymous namespace
 
         for (std::size_t i = 0; i < nPairs; ++i) {
 
-            std::unordered_map<std::string, std::string> labelToCostFamily = labelToCostFamilyProvider(i);
-            setstring accessibleLinkLabels = accessibleLinkLabelsProvider(i);
+            const std::unordered_map<std::string, std::string> &labelToCostFamily = labelToCostFamilyProvider(i);
+            const setstring &accessibleLinkLabels = accessibleLinkLabelsProvider(i);
             ODGroupSignature signature(
                 origins[i],
                 destinations[i],
@@ -436,10 +439,14 @@ namespace hipop
         std::vector<ODGroup> odGroups = deduplicateOriginDestinationPairs(
             origins,
             destinations,
-            [&labelToCostFamily](std::size_t i) { return labelToCostFamily[i]; },
-            [&costMetric](std::size_t) { return costMetric; },
-            [&accessibleLinkLabels](std::size_t i) {
-                return accessibleLinkLabels.empty() ? setstring{} : accessibleLinkLabels[i];
+            [&labelToCostFamily](std::size_t i) -> const std::unordered_map<std::string, std::string> & {
+                return labelToCostFamily[i];
+            },
+            [&costMetric](std::size_t) -> const std::string & {
+                return costMetric;
+            },
+            [&accessibleLinkLabels](std::size_t i) -> const setstring & {
+                return accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[i];
             }
         );
 
