@@ -164,21 +164,12 @@ namespace { // Anonymous namespace
             std::set<std::string>               // Accessible link labels
         >;
 
-        std::size_t nPairs = origins.size();
-        if (nPairs != destinations.size()) {
-            throw std::invalid_argument(hipop::StrCat(
-                "[deduplicateOriginDestinationPairs] Mismatched origins/destinations sizes: #origins=",
-                std::to_string(nPairs),
-                " #destinations=",
-                std::to_string(destinations.size())
-            ));
-        }
-
+        std::size_t odPairCount = origins.size();
         std::map<ODGroupSignature, std::size_t> signatureToGroupIdx;
         std::vector<ODGroup> result;
-        result.reserve(nPairs); // Corresponds to the worst case where all origin-destination pairs are distinct.
+        result.reserve(odPairCount); // Corresponds to the worst case where all origin-destination pairs are distinct.
 
-        for (std::size_t i = 0; i < nPairs; ++i) {
+        for (std::size_t i = 0; i < odPairCount; ++i) {
 
             const std::unordered_map<std::string, std::string> &labelToCostFamily = labelToCostFamilyProvider(i);
             const setstring &accessibleLinkLabels = accessibleLinkLabelsProvider(i);
