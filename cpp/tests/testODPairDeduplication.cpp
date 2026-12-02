@@ -6,6 +6,7 @@
 #include <hipop/graph_path.h>
 #include <hipop/shortest_path.h>
 
+#include <cmath>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -144,6 +145,85 @@ static void testDistinctAccessibleLinkLabels() {
 
 
 /**
+ * With `parallelKShortestPath(..)`, origin-destination pairs that differ from each other only by their respective
+ * `kPaths` must get the same paths as if `KShortestPath(..)` was called separately for each of them.
+ */
+static void testDistinctKPaths() {
+    std::cout << "TEST CASE Distinct kPaths" << std::endl;
+
+    //         1           1
+    //    A --------> B --------> C
+    //    |           |           |
+    //   5|           |5          |1
+    //    |           |           |
+    //    v           v           v
+    //    D --------> E --------> F
+    //         5           1
+    //
+    // There are 3 possible paths from A to F:
+    //  - (P1) ABCF with cost 3,
+    //  - (P2) ABEF with cost 7,
+    //  - (P3) ADEF with cost 11.
+    // KShortestPath(..) does not necessarily find them in order of increasing costs:
+    // with a cost multiplier of 10, (P3) is found before (P2).
+    OrientedGraph G;
+    G.AddNode("A", 0, 0);
+    G.AddNode("B", 1, 0);
+    G.AddNode("C", 2, 0);
+    G.AddNode("D", 0, 1);
+    G.AddNode("E", 1, 1);
+    G.AddNode("F", 2, 1);
+    G.AddLink("A_B", "A", "B", 1, {{"CAR", {{"time", 1}}}}, "CarLayer");
+    G.AddLink("B_C", "B", "C", 1, {{"CAR", {{"time", 1}}}}, "CarLayer");
+    G.AddLink("D_E", "D", "E", 1, {{"CAR", {{"time", 5}}}}, "CarLayer");
+    G.AddLink("E_F", "E", "F", 1, {{"CAR", {{"time", 1}}}}, "CarLayer");
+    G.AddLink("A_D", "A", "D", 1, {{"CAR", {{"time", 5}}}}, "CarLayer");
+    G.AddLink("B_E", "B", "E", 1, {{"CAR", {{"time", 5}}}}, "CarLayer");
+    G.AddLink("C_F", "C", "F", 1, {{"CAR", {{"time", 1}}}}, "CarLayer");
+
+    std::unordered_map<std::string, std::string> labelToCostFamily = {{"CarLayer", "CAR"}};
+
+    auto expectedK2 = KShortestPath(G, "A", "F", "time", {}, labelToCostFamily, INFINITY, INFINITY, 10, 1, 2, false);
+    assertTrue(expectedK2.size() == 2, "Expected exactly 2 paths with KShortestPath for K=2");
+    assertEqualPaths(expectedK2[0], PathCost{makePath(G, {"A_B", "B_C", "C_F"}), 3}, "Wrong path #0 for K=2");
+    assertEqualPaths(expectedK2[1], PathCost{makePath(G, {"A_D", "D_E", "E_F"}), 11}, "Wrong path #1 for K=2");
+
+    auto expectedK3 = KShortestPath(G, "A", "F", "time", {}, labelToCostFamily, INFINITY, INFINITY, 10, 1, 3, false);
+    assertTrue(expectedK3.size() == 3, "Expected exactly 3 paths with KShortestPath for K=3");
+    assertEqualPaths(expectedK3[0], PathCost{makePath(G, {"A_B", "B_C", "C_F"}), 3}, "Wrong path #0 for K=3");
+    assertEqualPaths(expectedK3[1], PathCost{makePath(G, {"A_D", "D_E", "E_F"}), 11}, "Wrong path #1 for K=3");
+    assertEqualPaths(expectedK3[2], PathCost{makePath(G, {"A_B", "B_E", "E_F"}), 7}, "Wrong path #2 for K=3");
+
+    // Same origin-destination pairs in a single batch.
+    auto paths = parallelKShortestPath(
+        G,
+        {"A", "A"},
+        {"F", "F"},
+        "time",
+        {labelToCostFamily, labelToCostFamily},
+        {},
+        INFINITY,
+        INFINITY,
+        10,
+        1,
+        {2, 3}, // Identical OD pairs, except here (`kPaths` parameter).
+        2
+    );
+
+    assertTrue(paths.size() == 2, "Expected exactly 2 results");
+
+    assertTrue(paths[0].size() == 2, "Expected exactly 2 paths for K=2 in batch");
+    assertEqualPaths(paths[0][0], expectedK2[0], "Wrong path #0 for K=2 in batch");
+    assertEqualPaths(paths[0][1], expectedK2[1], "Wrong path #1 for K=2 in batch");
+
+    assertTrue(paths[1].size() == 3, "Expected exactly 3 paths for K=3 in batch");
+    assertEqualPaths(paths[1][0], expectedK3[0], "Wrong path #0 for K=3 in batch");
+    assertEqualPaths(paths[1][1], expectedK3[1], "Wrong path #1 for K=3 in batch");
+    assertEqualPaths(paths[1][2], expectedK3[2], "Wrong path #2 for K=3 in batch");
+}
+
+
+/**
  * Distinct origin-destination pairs must not be considered as identical
  * if the concatenation of their node IDs happens to be the same.
  *
@@ -182,6 +262,7 @@ int testODPairDeduplication(int, char**) {
     testDistinctLabelToCostFamily();
     testDistinctCostMetrics();
     testDistinctAccessibleLinkLabels();
+    testDistinctKPaths();
     testAmbiguousNodeIdConcatenation();
     std::cout << "DONE" << std::endl;
     return 0;
