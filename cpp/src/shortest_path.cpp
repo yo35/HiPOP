@@ -1326,7 +1326,9 @@ namespace hipop
 
                 // Select the best candidate among the two lists of paths (just comparing the current heads
                 // of the two lists, so that the selection order within each list is preserved).
-                bool candidate1IsBetter = candidate2 == resPath2.end() || candidate1->second < candidate2->second;
+                bool candidate1IsBetter =
+                    candidate1 != resPath1.end() &&
+                    (candidate2 == resPath2.end() || candidate1->second <= candidate2->second);
                 OrientedGraphPath decodedPath = decodeIntermodalPath(G, candidate1IsBetter ? candidate1->first : candidate2->first);
                 double decodedPathCost = candidate1IsBetter ? candidate1->second : candidate2->second;
 
@@ -1339,7 +1341,7 @@ namespace hipop
                 }
 
                 // Warning: there might be duplicated paths (1 found from G1, the other from G2),
-                bool isNonDuplicated = std::all_of(resPathAll.begin(), resPathAll.begin() + resPath1.size(),
+                bool isNonDuplicated = std::all_of(resPathAll.begin(), resPathAll.end(),
                     [&decodedPath](const PathCost &p) {
                         return p.first != decodedPath;
                     }
