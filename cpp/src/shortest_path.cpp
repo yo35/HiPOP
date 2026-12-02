@@ -460,7 +460,7 @@ namespace hipop
             );
 
             for (std::size_t element : odGroup.elementIndices()) {
-                res[element] = currentResult;
+                res[element] = currentResult; // Copy the current result to all identical O/D pairs.
             }
         }
 
@@ -527,37 +527,45 @@ namespace hipop
         int threadNumber,
         const std::vector<setstring> &accessibleLinkLabels)
     {
+        static const setstring emptyAccessibleLinkLabels;
         omp_set_num_threads(threadNumber);
 
-        std::vector<int> emptyV;
-        std::vector<int> uniqueIndices;
-        std::unordered_map<int, int> duplicateIndices;
-        std::unordered_map<int, int> nbPathsPerOD;
-        tie(uniqueIndices, duplicateIndices, nbPathsPerOD) = find_duplicates(origins, destinations, labelToCostFamily, costMetrics, emptyV);
-
-        int nbPath = origins.size();
-        std::vector<std::optional<PathCost>> res(nbPath);
+        std::vector<std::optional<PathCost>> res(origins.size());
+        std::vector<ODGroup> odGroups = deduplicateOriginDestinationPairs(
+            origins,
+            destinations,
+            [&labelToCostFamily](std::size_t i) -> const std::unordered_map<std::string, std::string> & {
+                return labelToCostFamily[i];
+            },
+            [&costMetrics](std::size_t i) -> const std::string & {
+                return costMetrics[i];
+            },
+            [&accessibleLinkLabels](std::size_t i) -> const setstring & {
+                return accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[i];
+            }
+        );
 
         // FIXME MSVC is still stuck to OpenMP 2.0, which requires **signed** loop variables for parallel for.
-        std::int64_t nbUniqueIndices = uniqueIndices.size();
+        std::int64_t nbODGroups = odGroups.size();
 
         #pragma omp parallel for shared(res, accessibleLinkLabels, labelToCostFamily) schedule(dynamic)
-        for (std::int64_t i = 0; i < nbUniqueIndices; i++)
-        {
-            int uniqueIdx = uniqueIndices[i];
-            if (accessibleLinkLabels.empty())
-            {
-                res[uniqueIdx] = dijkstra(G, origins[uniqueIdx], destinations[uniqueIdx], costMetrics[uniqueIdx], labelToCostFamily[uniqueIdx], {});
-            }
-            else
-            {
-                res[uniqueIdx] = dijkstra(G, origins[uniqueIdx], destinations[uniqueIdx], costMetrics[uniqueIdx], labelToCostFamily[uniqueIdx], accessibleLinkLabels[uniqueIdx]);
-            }
-        }
+        for (std::int64_t i = 0; i < nbODGroups; i++) {
 
-        for (const auto& elem : duplicateIndices)
-        {
-            res[elem.first] = res[elem.second];
+            const ODGroup &odGroup = odGroups[i];
+            std::size_t sample = odGroup.sampleElementIndex();
+
+            std::optional<PathCost> currentResult = dijkstra(
+                G,
+                origins[sample],
+                destinations[sample],
+                costMetrics[sample],
+                labelToCostFamily[sample],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
+            );
+
+            for (std::size_t element : odGroup.elementIndices()) {
+                res[element] = currentResult; // Copy the current result to all identical O/D pairs.
+            }
         }
 
         return res;
