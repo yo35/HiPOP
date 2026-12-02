@@ -111,32 +111,32 @@ namespace { // Anonymous namespace
     /**
      * Auxiliary class returned by the `deduplicateOriginDestinationPairs(..)` function.
      *
-     * Each ODGroup contains the indices of the origin-destination pairs that are identical (i.e. same origin ID,
-     * same destination ID, and same parameters).
+     * Each ODGroup contains the indices of the origin-destination pairs that are identical
+     * (i.e. same origin ID, same destination ID, and same parameters).
      *
      * By construction, an ODGroup is never empty (always at least one element).
      */
     class ODGroup {
 
-        std::vector<std::size_t> elementIndices_;
+        std::vector<std::size_t> indices_;
 
     public:
 
-        explicit ODGroup(std::size_t firstElementIdx) {
-            elementIndices_.reserve(1);
-            addElement(firstElementIdx);
+        explicit ODGroup(std::size_t firstIdx) {
+            indices_.reserve(1);
+            add(firstIdx);
         }
 
-        void addElement(std::size_t elementIdx) {
-            elementIndices_.emplace_back(elementIdx);
+        void add(std::size_t idx) {
+            indices_.emplace_back(idx);
         }
 
-        [[nodiscard]] std::size_t sampleElementIndex() const {
-            return elementIndices_[0]; // No matter which one is returned...
+        [[nodiscard]] std::size_t sampleIndex() const {
+            return indices_[0]; // No matter which one is returned...
         }
 
-        [[nodiscard]] const std::vector<std::size_t> &elementIndices() const {
-            return elementIndices_;
+        [[nodiscard]] const std::vector<std::size_t> &allIndices() const {
+            return indices_;
         }
     };
 
@@ -186,7 +186,7 @@ namespace { // Anonymous namespace
                 result.emplace_back(i); // Create a new ODGroup with the current index `i` as its first element.
             }
             else {
-                result[it->second].addElement(i);
+                result[it->second].add(i);
             }
         }
 
@@ -448,7 +448,7 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleElementIndex();
+            std::size_t sample = odGroup.sampleIndex();
 
             std::optional<PathCost> currentResult = dijkstra(
                 G,
@@ -459,8 +459,8 @@ namespace hipop
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
             );
 
-            for (std::size_t element : odGroup.elementIndices()) {
-                res[element] = currentResult; // Copy the current result to all identical O/D pairs.
+            for (std::size_t idx : odGroup.allIndices()) {
+                res[idx] = currentResult; // Copy the current result to all identical O/D pairs.
             }
         }
 
@@ -552,7 +552,7 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleElementIndex();
+            std::size_t sample = odGroup.sampleIndex();
 
             std::optional<PathCost> currentResult = dijkstra(
                 G,
@@ -563,8 +563,8 @@ namespace hipop
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
             );
 
-            for (std::size_t element : odGroup.elementIndices()) {
-                res[element] = currentResult; // Copy the current result to all identical O/D pairs.
+            for (std::size_t idx : odGroup.allIndices()) {
+                res[idx] = currentResult; // Copy the current result to all identical O/D pairs.
             }
         }
 
