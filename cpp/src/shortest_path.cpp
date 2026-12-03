@@ -113,9 +113,10 @@ namespace { // Anonymous namespace
      *
      * Each ODGroup contains the indices of the origin-destination pairs that are identical
      * (i.e. same origin ID, same destination ID, and same parameters). Exactly one of these indices
-     * is denoted as the "master" index, and the other indices are denoted as "slave" indices
-     * (if any - which may not be the case in most cases, in particular when there is no or few
-     * duplicated origin-destination pairs).
+     * is denoted as the "master" index, and the other indices, if any, are denoted as "slave" indices.
+     *
+     * If there is no duplicated origin-destination pair, the ODGroup contains only the master index
+     * (i.e. no slave indices).
      */
     class ODGroup {
 
