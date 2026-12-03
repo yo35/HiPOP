@@ -373,7 +373,7 @@ namespace hipop
             const ODGroup &odGroup = odGroups[i];
             std::size_t master = odGroup.master();
 
-            res[master] = dijkstra(
+            std::optional<PathCost> currentResult = dijkstra(
                 G,
                 origins[master],
                 destinations[master],
@@ -382,10 +382,11 @@ namespace hipop
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
 
-            // Copy the result obtained for master to all other identical O/D pairs.
+            // Copy the result obtained for master to all other identical O/D pairs...
             for (std::size_t slave : odGroup.slaves()) {
-                res[slave] = res[master];
+                res[slave] = currentResult;
             }
+            res[master] = std::move(currentResult); // ... and move the current result to master slot.
         }
 
         return res;
@@ -478,7 +479,7 @@ namespace hipop
             const ODGroup &odGroup = odGroups[i];
             std::size_t master = odGroup.master();
 
-            res[master] = dijkstra(
+            std::optional<PathCost> currentResult = dijkstra(
                 G,
                 origins[master],
                 destinations[master],
@@ -487,10 +488,11 @@ namespace hipop
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
 
-            // Copy the result obtained for master to all other identical O/D pairs.
+            // Copy the result obtained for master to all other identical O/D pairs...
             for (std::size_t slave : odGroup.slaves()) {
-                res[slave] = res[master];
+                res[slave] = currentResult;
             }
+            res[master] = std::move(currentResult); // ... and move the current result to master slot.
         }
 
         return res;
@@ -945,7 +947,7 @@ namespace hipop
                 maxKPathForGroup = std::max(maxKPathForGroup, kPaths[slave]);
             }
 
-            res[master] = KShortestPath(
+            std::vector<PathCost> currentResult = KShortestPath(
                 G,
                 origins[master],
                 destinations[master],
@@ -959,17 +961,18 @@ namespace hipop
                 maxKPathForGroup,
                 false
             );
-            int nbPathFound = static_cast<int>(res[master].size());
 
             // Copy the result obtained for master to all other identical O/D pairs,
             // keeping the proper number of paths for each (i.e. we ensure that
-            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair)...
+            int nbPathFound = static_cast<int>(currentResult.size());
             for (std::size_t slave : odGroup.slaves()) {
-                res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
+                res[slave].assign(currentResult.begin(), currentResult.begin() + std::min(nbPathFound, kPaths[slave]));
             }
             if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
-                res[master].erase(res[master].begin() + kPaths[master], res[master].end());
+                currentResult.erase(currentResult.begin() + kPaths[master], currentResult.end());
             }
+            res[master] = std::move(currentResult);
         }
 
         return res;
@@ -1321,7 +1324,8 @@ namespace hipop
             );
 
             // Merge the shortest paths from G1 and G2 + transfer them as path instances of the original graph.
-            res[master].reserve(resPath1.size() + resPath2.size());
+            std::vector<PathCost> currentResult;
+            currentResult.reserve(resPath1.size() + resPath2.size());
             auto candidate1 = resPath1.begin();
             auto candidate2 = resPath2.begin();
             while (candidate1 != resPath1.end() || candidate2 != resPath2.end()) {
@@ -1343,26 +1347,27 @@ namespace hipop
                 }
 
                 // Warning: there might be duplicated paths (1 found from G1, the other from G2),
-                bool isNonDuplicated = std::all_of(res[master].begin(), res[master].end(),
+                bool isNonDuplicated = std::all_of(currentResult.begin(), currentResult.end(),
                     [&decodedPath](const PathCost &p) {
                         return p.first != decodedPath;
                     }
                 );
                 if (isNonDuplicated) {
-                    res[master].emplace_back(std::move(decodedPath), decodedPathCost);
+                    currentResult.emplace_back(std::move(decodedPath), decodedPathCost);
                 }
             }
-            int nbPathFound = static_cast<int>(res[master].size());
 
             // Copy the result obtained for master to all other identical O/D pairs,
             // keeping the proper number of paths for each (i.e. we ensure that
-            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair)...
+            int nbPathFound = static_cast<int>(currentResult.size());
             for (std::size_t slave : odGroup.slaves()) {
-                res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
+                res[slave].assign(currentResult.begin(), currentResult.begin() + std::min(nbPathFound, kPaths[slave]));
             }
             if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
-                res[master].erase(res[master].begin() + kPaths[master], res[master].end());
+                currentResult.erase(currentResult.begin() + kPaths[master], currentResult.end());
             }
+            res[master] = std::move(currentResult);
         }
 
         return res;
