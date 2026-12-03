@@ -369,7 +369,10 @@ namespace hipop
 
         #pragma omp parallel for shared(res, accessibleLinkLabels, labelToCostFamily) schedule(dynamic)
         for (std::int64_t i = 0; i < nbODGroups; i++) {
-            std::size_t master = odGroups[i].master();
+
+            const ODGroup &odGroup = odGroups[i];
+            std::size_t master = odGroup.master();
+
             res[master] = dijkstra(
                 G,
                 origins[master],
@@ -378,12 +381,8 @@ namespace hipop
                 labelToCostFamily[master],
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
-        }
 
-        // Copy the result obtained for master to all other identical O/D pairs.
-        // TODO comment false-sharing
-        for (const ODGroup &odGroup : odGroups) {
-            std::size_t master = odGroup.master();
+            // Copy the result obtained for master to all other identical O/D pairs.
             for (std::size_t slave : odGroup.slaves()) {
                 res[slave] = res[master];
             }
@@ -475,7 +474,10 @@ namespace hipop
 
         #pragma omp parallel for shared(res, accessibleLinkLabels, labelToCostFamily) schedule(dynamic)
         for (std::int64_t i = 0; i < nbODGroups; i++) {
-            std::size_t master = odGroups[i].master();
+
+            const ODGroup &odGroup = odGroups[i];
+            std::size_t master = odGroup.master();
+
             res[master] = dijkstra(
                 G,
                 origins[master],
@@ -484,12 +486,8 @@ namespace hipop
                 labelToCostFamily[master],
                 accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
-        }
 
-        // Copy the result obtained for master to all other identical O/D pairs.
-        // TODO comment false-sharing
-        for (const ODGroup &odGroup : odGroups) {
-            std::size_t master = odGroup.master();
+            // Copy the result obtained for master to all other identical O/D pairs.
             for (std::size_t slave : odGroup.slaves()) {
                 res[slave] = res[master];
             }
@@ -961,21 +959,15 @@ namespace hipop
                 maxKPathForGroup,
                 false
             );
-        }
-
-        // Copy the result obtained for master to all other identical O/D pairs,
-        // keeping the proper number of paths for each (i.e. we ensure that
-        // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
-        // TODO comment false-sharing
-        for (const ODGroup &odGroup : odGroups) {
-
-            std::size_t master = odGroup.master();
             int nbPathFound = static_cast<int>(res[master].size());
 
+            // Copy the result obtained for master to all other identical O/D pairs,
+            // keeping the proper number of paths for each (i.e. we ensure that
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
             for (std::size_t slave : odGroup.slaves()) {
                 res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
             }
-            if (kPaths[master] < nbPathFound) { // And keep the proper number of paths for master as well.
+            if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
                 res[master].erase(res[master].begin() + kPaths[master], res[master].end());
             }
         }
@@ -1360,21 +1352,15 @@ namespace hipop
                     res[master].emplace_back(std::move(decodedPath), decodedPathCost);
                 }
             }
-        }
-
-        // Copy the result obtained for master to all other identical O/D pairs,
-        // keeping the proper number of paths for each (i.e. we ensure that
-        // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
-        // TODO comment false-sharing
-        for (const ODGroup &odGroup : odGroups) {
-
-            std::size_t master = odGroup.master();
             int nbPathFound = static_cast<int>(res[master].size());
 
+            // Copy the result obtained for master to all other identical O/D pairs,
+            // keeping the proper number of paths for each (i.e. we ensure that
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
             for (std::size_t slave : odGroup.slaves()) {
                 res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
             }
-            if (kPaths[master] < nbPathFound) { // And keep the proper number of paths for master as well.
+            if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
                 res[master].erase(res[master].begin() + kPaths[master], res[master].end());
             }
         }
