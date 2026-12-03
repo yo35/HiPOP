@@ -112,31 +112,29 @@ namespace { // Anonymous namespace
      * Auxiliary class returned by the `deduplicateOriginDestinationPairs(..)` function.
      *
      * Each ODGroup contains the indices of the origin-destination pairs that are identical
-     * (i.e. same origin ID, same destination ID, and same parameters).
-     *
-     * By construction, an ODGroup is never empty (always at least one element).
+     * (i.e. same origin ID, same destination ID, and same parameters). Exactly one of these indices
+     * is denoted as the "master" index (the shortest path computation is performed for this index),
+     * and the other indices (if any) are denoted as "slave" indices.
      */
     class ODGroup {
 
-        std::vector<std::size_t> indices_;
+        std::size_t master_;
+        std::vector<std::size_t> slaves_;
 
     public:
 
-        explicit ODGroup(std::size_t firstIdx) {
-            indices_.reserve(1);
-            add(firstIdx);
+        explicit ODGroup(std::size_t masterIdx) : master_(masterIdx) {}
+
+        void addSlave(std::size_t slave) {
+            slaves_.emplace_back(slave);
         }
 
-        void add(std::size_t idx) {
-            indices_.emplace_back(idx);
+        [[nodiscard]] std::size_t master() const {
+            return master_;
         }
 
-        [[nodiscard]] std::size_t sampleIndex() const {
-            return indices_[0]; // No matter which one is returned...
-        }
-
-        [[nodiscard]] const std::vector<std::size_t> &allIndices() const {
-            return indices_;
+        [[nodiscard]] const std::vector<std::size_t> &slaves() const {
+            return slaves_;
         }
     };
 
@@ -183,10 +181,10 @@ namespace { // Anonymous namespace
 
             auto [it, newSignatureEncountered] = signatureToGroupIdx.try_emplace(std::move(signature), result.size());
             if (newSignatureEncountered) {
-                result.emplace_back(i); // Create a new ODGroup with the current index `i` as its first element.
+                result.emplace_back(i); // Create a new ODGroup with the current index `i` as master.
             }
             else {
-                result[it->second].add(i);
+                result[it->second].addSlave(i);
             }
         }
 
@@ -373,19 +371,19 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleIndex();
+            std::size_t master = odGroup.master();
 
-            std::optional<PathCost> currentResult = dijkstra(
+            res[master] = dijkstra(
                 G,
-                origins[sample],
-                destinations[sample],
+                origins[master],
+                destinations[master],
                 costMetric,
-                labelToCostFamily[sample],
-                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
+                labelToCostFamily[master],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
 
-            for (std::size_t idx : odGroup.allIndices()) {
-                res[idx] = currentResult; // Copy the current result to all identical O/D pairs.
+            for (std::size_t slave : odGroup.slaves()) {
+                res[slave] = res[master]; // Copy the result obtained for master to all other identical O/D pairs.
             }
         }
 
@@ -477,19 +475,19 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleIndex();
+            std::size_t master = odGroup.master();
 
-            std::optional<PathCost> currentResult = dijkstra(
+            res[master] = dijkstra(
                 G,
-                origins[sample],
-                destinations[sample],
-                costMetrics[sample],
-                labelToCostFamily[sample],
-                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample]
+                origins[master],
+                destinations[master],
+                costMetrics[master],
+                labelToCostFamily[master],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master]
             );
 
-            for (std::size_t idx : odGroup.allIndices()) {
-                res[idx] = currentResult; // Copy the current result to all identical O/D pairs.
+            for (std::size_t slave : odGroup.slaves()) {
+                res[slave] = res[master]; // Copy the result obtained for master to all other identical O/D pairs.
             }
         }
 
@@ -933,25 +931,25 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleIndex();
+            std::size_t master = odGroup.master();
 
-            // The k-path parameter is not considered during O/D deduplication, thus members of the current O/D group
-            // may have different k-path values.
+            // The k-path parameter is not considered during O/D deduplication,
+            // thus members of the current O/D group may have different k-path values.
             // -> `KShortestPath(..)` is called with maximum k-path value encountered in the current group,
             // and the resulting vector of paths is then truncated to honor the k-path parameter
             // of each member of the group.
-            int maxKPathForGroup = 0;
-            for (std::size_t idx : odGroup.allIndices()) {
-                maxKPathForGroup = std::max(maxKPathForGroup, kPaths[idx]);
+            int maxKPathForGroup = kPaths[master];
+            for (std::size_t slave : odGroup.slaves()) {
+                maxKPathForGroup = std::max(maxKPathForGroup, kPaths[slave]);
             }
 
-            std::vector<PathCost> currentResult = KShortestPath(
+            res[master] = KShortestPath(
                 G,
-                origins[sample],
-                destinations[sample],
+                origins[master],
+                destinations[master],
                 costMetric,
-                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample],
-                labelToCostFamily[sample],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master],
+                labelToCostFamily[master],
                 maxDiffCost,
                 maxDistInCommon,
                 costMultiplier,
@@ -959,13 +957,16 @@ namespace hipop
                 maxKPathForGroup,
                 false
             );
+            int nbPathFound = static_cast<int>(res[master].size());
 
-            // Copy the current result to all identical O/D pairs, keeping the proper number of paths for each
-            // (i.e. we ensure that the number of paths returned for each O/D pair is <= the k-path parameter
-            // of that pair).
-            for (std::size_t idx : odGroup.allIndices()) {
-                std::size_t nbPaths = std::min(currentResult.size(), static_cast<std::size_t>(kPaths[idx]));
-                res[idx].assign(currentResult.begin(), currentResult.begin() + nbPaths);
+            // Copy the result obtained for master to all other identical O/D pairs,
+            // keeping the proper number of paths for each (i.e. we ensure that
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
+            for (std::size_t slave : odGroup.slaves()) {
+                res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
+            }
+            if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
+                res[master].erase(res[master].begin() + kPaths[master], res[master].end());
             }
         }
 
@@ -1273,26 +1274,26 @@ namespace hipop
         for (std::int64_t i = 0; i < nbODGroups; i++) {
 
             const ODGroup &odGroup = odGroups[i];
-            std::size_t sample = odGroup.sampleIndex();
+            std::size_t master = odGroup.master();
 
-            // The k-path parameter is not considered during O/D deduplication, thus members of the current O/D group
-            // may have different k-path values.
+            // The k-path parameter is not considered during O/D deduplication,
+            // thus members of the current O/D group may have different k-path values.
             // -> `KShortestPath(..)` is called with maximum k-path value encountered in the current group,
             // and the resulting vector of paths is then truncated to honor the k-path parameter
             // of each member of the group.
-            int maxKPathForGroup = 0;
-            for (std::size_t idx : odGroup.allIndices()) {
-                maxKPathForGroup = std::max(maxKPathForGroup, kPaths[idx]);
+            int maxKPathForGroup = kPaths[master];
+            for (std::size_t slave : odGroup.slaves()) {
+                maxKPathForGroup = std::max(maxKPathForGroup, kPaths[slave]);
             }
 
             // Look for shortest paths on G1
             std::vector<PathCost> resPath1 = KShortestPath(
                 doubledG1,
-                originsTwin[sample],
-                destinationsTwin[sample],
+                originsTwin[master],
+                destinationsTwin[master],
                 costMetric,
-                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample],
-                labelToCostFamily[sample],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master],
+                labelToCostFamily[master],
                 maxDiffCost,
                 maxDistInCommon,
                 costMultiplier,
@@ -1304,11 +1305,11 @@ namespace hipop
             // Look for shortest paths on G2
             std::vector<PathCost> resPath2 = KShortestPath(
                 doubledG2,
-                originsTwin[sample],
-                destinationsTwin[sample],
+                originsTwin[master],
+                destinationsTwin[master],
                 costMetric,
-                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[sample],
-                labelToCostFamily[sample],
+                accessibleLinkLabels.empty() ? emptyAccessibleLinkLabels : accessibleLinkLabels[master],
+                labelToCostFamily[master],
                 maxDiffCost,
                 maxDistInCommon,
                 costMultiplier,
@@ -1318,8 +1319,7 @@ namespace hipop
             );
 
             // Merge the shortest paths from G1 and G2 + transfer them as path instances of the original graph.
-            std::vector<PathCost> resPathAll;
-            resPathAll.reserve(resPath1.size() + resPath2.size());
+            res[master].reserve(resPath1.size() + resPath2.size());
             auto candidate1 = resPath1.begin();
             auto candidate2 = resPath2.begin();
             while (candidate1 != resPath1.end() || candidate2 != resPath2.end()) {
@@ -1341,22 +1341,25 @@ namespace hipop
                 }
 
                 // Warning: there might be duplicated paths (1 found from G1, the other from G2),
-                bool isNonDuplicated = std::all_of(resPathAll.begin(), resPathAll.end(),
+                bool isNonDuplicated = std::all_of(res[master].begin(), res[master].end(),
                     [&decodedPath](const PathCost &p) {
                         return p.first != decodedPath;
                     }
                 );
                 if (isNonDuplicated) {
-                    resPathAll.emplace_back(std::move(decodedPath), decodedPathCost);
+                    res[master].emplace_back(std::move(decodedPath), decodedPathCost);
                 }
             }
+            int nbPathFound = static_cast<int>(res[master].size());
 
-            // Copy the current result to all identical O/D pairs, keeping the proper number of paths for each
-            // (i.e. we ensure that the number of paths returned for each O/D pair is <= the k-path parameter
-            // of that pair).
-            for (std::size_t idx : odGroup.allIndices()) {
-                std::size_t nbPaths = std::min(resPathAll.size(), static_cast<std::size_t>(kPaths[idx]));
-                res[idx].assign(resPathAll.begin(), resPathAll.begin() + nbPaths);
+            // Copy the result obtained for master to all other identical O/D pairs,
+            // keeping the proper number of paths for each (i.e. we ensure that
+            // the number of paths returned for each O/D pair is <= the k-path parameter of that pair).
+            for (std::size_t slave : odGroup.slaves()) {
+                res[slave].assign(res[master].begin(), res[master].begin() + std::min(nbPathFound, kPaths[slave]));
+            }
+            if (kPaths[master] < nbPathFound) { // ... and keep the proper number of paths for master as well.
+                res[master].erase(res[master].begin() + kPaths[master], res[master].end());
             }
         }
 
